@@ -39,9 +39,9 @@ class Localization
     protected function explicitLocale(Request $request): ?string
     {
         return $this->requestedLocale($request)
+            ?? $this->getUserLocale($request)
             ?? $this->subdomainLocale($request)
-            ?? $this->mappedHostLocale($request)
-            ?? $this->getUserLocale($request);
+            ?? $this->mappedHostLocale($request);
     }
 
     protected function requestedLocale(Request $request): ?string
