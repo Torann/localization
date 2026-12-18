@@ -2,147 +2,96 @@
 
 namespace Torann\Localization;
 
-use Illuminate\Support\Arr;
 use Illuminate\Http\Request;
-use Illuminate\Routing\UrlGenerator;
-use Torann\Localization\Exceptions\UnsupportedLocaleException;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Carbon;
 use Torann\Localization\Exceptions\SupportedLocalesNotDefined;
+use Torann\Localization\Exceptions\UnsupportedLocaleException;
 
 class LocaleManager
 {
     protected array $config = [];
-    protected Request $request;
-    protected UrlGenerator $url;
 
-    protected string $default_locale;
-    protected string|null $current_locale = null;
+    protected string $defaultLocale;
+
+    protected ?string $currentLocale = null;
 
     /**
-     * @param array        $config
-     * @param Request      $request
-     * @param UrlGenerator $url
-     * @param string       $default_locale
-     *
      * @throws UnsupportedLocaleException
      * @throws SupportedLocalesNotDefined
      */
-    public function __construct(array $config, Request $request, UrlGenerator $url, string $default_locale)
+    public function __construct(array $config, string $defaultLocale)
     {
         $this->config = $config;
-        $this->request = $request;
-        $this->url = $url;
-        $this->default_locale = $default_locale;
+        $this->defaultLocale = $defaultLocale;
 
-        $supported_locales = $this->getLocales();
+        $supportedLocales = $this->getLocales();
 
-        if (empty($supported_locales) || is_array($supported_locales) === false) {
-            throw new SupportedLocalesNotDefined();
+        if (empty($supportedLocales)) {
+            throw new SupportedLocalesNotDefined;
         }
 
-        if (isset($supported_locales[$this->default_locale]) === false) {
+        if (isset($supportedLocales[$this->defaultLocale]) === false) {
             throw new UnsupportedLocaleException(
-                'Laravel default locale is not in the supported_locales array.'
+                'Laravel default locale is not in the supported_locales array.',
             );
         }
     }
 
-    /**
-     * Returns default locale
-     *
-     * @return string
-     */
     public function getDefaultLocale(): string
     {
-        return $this->default_locale;
+        return $this->defaultLocale;
     }
 
-    /**
-     * Returns current language
-     *
-     * @return string
-     */
     public function getCurrentLocale(): string
     {
-        if ($this->current_locale) {
-            return $this->current_locale;
-        }
-
-        // Get preferred locale from browser
-        if ($this->getConfig('use_accept_language_header', true)) {
-            return $this->request->getPreferredLanguage(
-                $this->getLocaleKeys()
-            );
-        }
-
-        // or get application default language
-        return $this->getDefaultLocale();
+        return $this->currentLocale ?? $this->detectLocale();
     }
 
     /**
-     * Set and return current locale
-     *
-     * @param string|null $locale
-     *
-     * @return string|null
+     * Locale implied by the Accept-Language header, or the application default.
+     * This ignores a locale already applied with setLocale().
      */
-    public function setLocale(string|null $locale = null): string|null
+    public function detectLocale(): string
     {
-        if (empty($locale) || is_string($locale) === false) {
-            // If the locale has not been passed through the function
-            // it tries to get it from the first segment of the url
-            $locale = $this->request->segment(1);
+        if ($this->getConfig('use_accept_language_header', true)) {
+            return $this->negotiateFromHeader() ?? $this->defaultLocale;
         }
 
-        if (array_key_exists($locale, $this->getLocales())) {
-            $this->current_locale = $locale;
-        } else {
-            $this->current_locale = $this->getCurrentLocale();
-        }
-
-        // Set application locale
-        app()->setLocale($this->current_locale);
-
-        // Regional locale such as de_DE, so formatLocalized works in Carbon
-        if ($regional = $this->getLocale('current.regional')) {
-            setlocale(LC_TIME, "{$regional}.utf8");
-        }
-
-        return $this->current_locale;
+        return $this->defaultLocale;
     }
 
-    /**
-     * Return an array of all supported Locales
-     *
-     * @return array
-     */
+    public function clear(): void
+    {
+        $this->currentLocale = null;
+    }
+
+    public function setLocale(?string $locale = null): string
+    {
+        if ($this->isSupported($locale) === false) {
+            $locale = $this->detectLocale();
+        }
+
+        $this->currentLocale = $locale;
+
+        app()->setLocale($locale);
+        Carbon::setLocale($locale);
+
+        return $locale;
+    }
+
     public function getLocales(): array
     {
         return $this->getConfig('supported_locales', []);
     }
 
-    /**
-     * Return the specified locale array or array value
-     *
-     * @param string $key
-     * @param mixed  $default
-     *
-     * @return mixed
-     */
     public function getLocale(string $key, mixed $default = null): mixed
     {
-        // Convert the placeholder "current" into the current locale code
-        $key = preg_replace('/^current/i', $this->getCurrentLocale(), $key);
+        $key = preg_replace('/^current/i', $this->getCurrentLocale(), $key) ?? $key;
 
         return Arr::get($this->getLocales(), $key, $default);
     }
 
-    /**
-     * Returns specified locale direction
-     *
-     * @param string $locale
-     *
-     * @return string
-     */
     public function getLocaleDirection(string $locale = 'current'): string
     {
         $dir = $this->getLocale("{$locale}.dir");
@@ -157,86 +106,228 @@ class LocaleManager
         return $dir;
     }
 
-    /**
-     * Returns supported languages language key
-     *
-     * @return array
-     */
     public function getLocaleKeys(): array
     {
         return array_keys($this->getLocales());
     }
 
-    /**
-     * Returns a URL adapted to provided locale or current locale
-     *
-     * @param string|null $url
-     * @param mixed       $locale
-     * @param array       $extra
-     *
-     * @return string
-     */
-    public function getLocalizedURL(string|null $url = null, mixed $locale = false, array $extra = []): string
+    public function getLocaleParameter(): string
     {
-        // Use default if not set
+        $parameter = $this->getConfig('locale_parameter', 'lang');
+
+        return is_string($parameter) && $parameter !== '' ? $parameter : 'lang';
+    }
+
+    public function urlDriver(): string
+    {
+        $driver = $this->getConfig('url_driver', 'subdomain');
+
+        return in_array($driver, ['subdomain', 'host', 'query'], true) ? $driver : 'subdomain';
+    }
+
+    public function localeForHost(string $host): ?string
+    {
+        $hosts = $this->hosts();
+        $host = strtolower($host);
+
+        foreach ($hosts as $mappedHost => $locale) {
+            if (is_string($mappedHost) && strtolower($mappedHost) === $host && $this->isSupported($locale)) {
+                return $locale;
+            }
+        }
+
+        return null;
+    }
+
+    public function hostForLocale(string $locale): ?string
+    {
+        foreach ($this->hosts() as $mappedHost => $mappedLocale) {
+            if ($mappedLocale === $locale && is_string($mappedHost) && $mappedHost !== '') {
+                return $mappedHost;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param mixed $locale false uses the default locale, null uses the current locale
+     */
+    public function getLocalizedURL(
+        ?string $url = null,
+        mixed $locale = false,
+        array $extra = [],
+    ): string {
         if ($locale === null) {
             $locale = $this->getCurrentLocale();
         }
 
-        if (empty($url)) {
-            $url = $this->request->getRequestUri();
-        } else {
-            // Strip scheme and host
-            $parts = parse_url($url);
-            $url = Arr::get($parts, 'path') . (isset($parts['query']) ? '?' . $parts['query'] : '');
+        if ($this->isSupported($locale) === false) {
+            $locale = $this->getDefaultLocale();
         }
 
-        // Get the locale
-        $locale = ($locale && $locale !== $this->getDefaultLocale()) ? "{$locale}." : '';
+        $parts = parse_url($url ?: $this->request()->getRequestUri());
 
-        // Get url parts
-        $schema = $this->getSchema();
-        $array = explode('.', $this->request->getHttpHost());
-        $host = (array_key_exists(count($array) - 2, $array) ? $array[count($array) - 2] : '')
-            . '.' . $array[count($array) - 1];
+        if ($parts === false) {
+            $parts = [];
+        }
 
-        return $this->url->to("{$schema}://{$locale}{$host}{$url}", $extra);
+        $query = [];
+
+        if (isset($parts['query']) && is_string($parts['query'])) {
+            parse_str($parts['query'], $query);
+        }
+
+        $currentHost = (isset($parts['host']) && is_string($parts['host']))
+            ? $parts['host']
+            : $this->request()->getHost();
+
+        $host = $this->hostForUrl($locale, $currentHost);
+
+        if ($this->urlDriver() === 'query') {
+            $query[$this->getLocaleParameter()] = $locale;
+        }
+
+        $path = (isset($parts['path']) && is_string($parts['path']) && $parts['path'] !== '')
+            ? $parts['path']
+            : '/';
+
+        foreach ($extra as $value) {
+            if (is_scalar($value) && (string) $value !== '') {
+                $path = rtrim($path, '/') . '/' . rawurlencode((string) $value);
+            }
+        }
+
+        $built = $path . ($query === [] ? '' : '?' . http_build_query($query));
+
+        if (isset($parts['fragment']) && is_string($parts['fragment']) && $parts['fragment'] !== '') {
+            $built .= '#' . $parts['fragment'];
+        }
+
+        $scheme = (isset($parts['scheme']) && is_string($parts['scheme']))
+            ? $parts['scheme']
+            : $this->request()->getScheme();
+
+        $port = $this->portFor($parts);
+        $portSuffix = $port === null ? '' : ':' . $port;
+
+        return "{$scheme}://{$host}{$portSuffix}{$built}";
     }
 
-    /**
-     * Check if specified locale is supported
-     *
-     * @param mixed $key
-     *
-     * @return bool
-     */
     public function isSupported(mixed $key): bool
     {
-        return $key && array_key_exists($key, $this->getLocales());
+        return is_string($key) && $key !== '' && array_key_exists($key, $this->getLocales());
     }
 
-    /**
-     * Get configuration value.
-     *
-     * @param string $key
-     * @param mixed  $default
-     *
-     * @return mixed
-     */
     public function getConfig(string $key, mixed $default = null): mixed
     {
         return Arr::get($this->config, $key, $default);
     }
 
-    /**
-     * Get the system preferred schema.
-     *
-     * @return string
-     */
-    protected function getSchema(): string
+    protected function negotiateFromHeader(): ?string
     {
-        $schema = $this->url->formatScheme();
+        $languages = $this->request()->getLanguages();
 
-        return preg_replace('/[^A-Za-z]/', '', $schema);
+        if ($languages === []) {
+            return null;
+        }
+
+        $supported = [];
+
+        foreach ($this->getLocaleKeys() as $locale) {
+            $supported[str_replace('-', '_', $locale)] = $locale;
+        }
+
+        foreach ($languages as $language) {
+            if (isset($supported[$language])) {
+                return $supported[$language];
+            }
+
+            $primary = explode('_', $language)[0];
+
+            if (isset($supported[$primary])) {
+                return $supported[$primary];
+            }
+        }
+
+        return null;
+    }
+
+    protected function hostForUrl(string $locale, string $currentHost): string
+    {
+        if ($this->urlDriver() === 'query') {
+            return $currentHost;
+        }
+
+        $mapped = $this->hostForLocale($locale);
+
+        if (is_string($mapped)) {
+            return $mapped;
+        }
+
+        if ($this->urlDriver() === 'host') {
+            return $currentHost;
+        }
+
+        return $this->applySubdomain($locale, $currentHost);
+    }
+
+    protected function applySubdomain(string $locale, string $host): string
+    {
+        $labels = explode('.', $host);
+
+        if (count($labels) > 1 && ($this->isSupported($labels[0]) || strcasecmp((string) $labels[0], 'www') === 0)) {
+            array_shift($labels);
+        }
+
+        $base = implode('.', $labels);
+
+        if ($base === '') {
+            return $host;
+        }
+
+        if ($locale === $this->defaultLocale) {
+            return $base;
+        }
+
+        return $locale . '.' . $base;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function hosts(): array
+    {
+        $hosts = $this->getConfig('hosts', []);
+
+        return is_array($hosts) ? $hosts : [];
+    }
+
+    /**
+     * @param array<string, mixed> $parts
+     */
+    protected function portFor(array $parts): ?int
+    {
+        if (isset($parts['port'])) {
+            return (int) $parts['port'];
+        }
+
+        if (isset($parts['host'])) {
+            return null;
+        }
+
+        $port = $this->request()->getPort();
+        $scheme = $this->request()->getScheme();
+
+        if (($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443)) {
+            return null;
+        }
+
+        return (int) $port;
+    }
+
+    protected function request(): Request
+    {
+        return app(Request::class);
     }
 }

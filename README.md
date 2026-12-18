@@ -7,89 +7,132 @@
 [![Donate to this project using Flattr](https://img.shields.io/badge/flattr-donate-yellow.svg)](https://flattr.com/profile/torann)
 [![Donate to this project using Paypal](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=4CJA2A97NPYVU)
 
-Simplified localization for Laravel based on the application's subdomain.
+Localization for Laravel from a query parameter, the session, an Accept-Language header, a subdomain, or a mapped host.
 
 ## Table of Contents
 
-- [Installation](#installation])
+- [Installation](#installation)
   - [Composer](#composer)
-  - [Laravel](#laravel)
+  - [Middleware](#middleware)
+  - [Configuration](#configuration)
+- [Determining Locale](#determining-locale)
+- [Localized URLs](#localized-urls)
 - [Methods](#methods)
 - [Helpers](#helpers)
-- [Determining Locale](#determining-locale)
+- [Upgrading from version 2](#upgrading-from-version-2)
 - [License](#license)
-- [Localization on Packagist](https://packagist.org/packages/torann/localization)
-- [Localization on GitHub](https://github.com/Torann/localization)
 
 ## Installation
 
 ### Composer
 
-From the command line run:
-
-```
-$ composer require torann/localization
+```bash
+composer require torann/localization
 ```
 
-### Laravel
+The service provider is discovered automatically.
 
-Once installed you need to register the service provider with the application. Open up `config/app.php` and find the `providers` key.
+### Middleware
 
-``` php
-'providers' => [
-    \Torann\Localization\LocalizationServiceProvider::class,
-]
-```
+Register `Torann\Localization\Middleware\Localization` on the `web` group, after the session middleware. The middleware is safe to run during HTTP tests. It skips Artisan and queue workers.
 
-### Publish the configurations
-
-Run this on the command line from the root of your project:
+### Configuration
 
 ```bash
-php artisan vendor:publish --provider="Torann\Localization\LocalizationServiceProvider"
+php artisan vendor:publish --provider="Torann\Localization\LocalizationServiceProvider" --tag=config
 ```
 
-A configuration file will be published to `config/localization.php`.
+`config/localization.php` controls:
 
+- `supported_locales` — locales the application can switch to. The `app.locale` value has to be one of them.
+- `locale_parameter` — query parameter that switches locale. Defaults to `lang`, as in `?lang=es`.
+- `use_accept_language_header` — negotiate from `Accept-Language` when the request did not already choose a locale.
+- `url_driver` — `subdomain` (default), `host`, or `query`.
+- `hosts` — map a full host to a locale, for example `'www.example.es' => 'es'`.
+
+## Determining Locale
+
+The middleware picks the first match:
+
+1. A supported `locale_parameter` value on the request (`?lang=es`).
+2. A subdomain that matches a supported locale (`es.example.com`).
+3. The current host in the `hosts` map.
+4. The locale returned by `getUserLocale()` (the session value `locale`, unless an application overrides this).
+5. The `Accept-Language` header, when `use_accept_language_header` is true and a supported locale matches.
+6. The application locale.
+
+An explicit `?lang=` choice is stored in the session. A locale that came from the account, or from anywhere else the application resolves in `getUserLocale()`, is stored when it differs from the header or the application default. A header match is not written to the session, so the browser preference stays in effect until the visitor chooses a locale. The visitor stays on the host they requested.
+
+`setLocale()` also sets the Carbon locale.
+
+Extend the middleware to apply an account locale before the session:
+
+```php
+protected function getUserLocale(Request $request): ?string
+{
+    $locale = $request->user()?->locale;
+
+    if (is_string($locale) && $this->getLocaleManager()->isSupported($locale)) {
+        return $locale;
+    }
+
+    return parent::getUserLocale($request);
+}
+```
+
+## Localized URLs
+
+`getLocalizedURL()` follows `url_driver`:
+
+- `subdomain` builds `es.example.com`. An existing locale label or `www` is removed first, and the rest of the host is kept, so `www.example.co.uk` becomes `es.example.co.uk`. The default locale has no locale label.
+- `host` uses the `hosts` entry for that locale. An unmapped locale keeps the current host.
+- `query` keeps the host and sets the locale query parameter.
+
+If `hosts` contains the locale, `subdomain` and `host` both use that configured host. The `$extra` argument is appended as path segments.
 
 ## Methods
 
-The following methods are available:
-
 - `getDefaultLocale(): string`
 - `getCurrentLocale(): string`
-- `setLocale(string $locale = null): string|null`
+- `detectLocale(): string`
+- `setLocale(?string $locale = null): string`
 - `getLocales(): array`
 - `getLocale(string $key, mixed $default = null): mixed`
 - `getLocaleDirection(string $locale = 'current'): string`
 - `getLocaleKeys(): array`
-- `getLocalizedURL(string $url = null, mixed $locale = false, array $extra = []): string`
+- `getLocaleParameter(): string`
+- `getLocalizedURL(?string $url = null, mixed $locale = false, array $extra = []): string`
 - `isSupported(mixed $key): bool`
 - `getConfig(string $key, mixed $default = null): mixed`
 
+`getLocalizedURL()` uses the driver described above. `false` uses the default locale, and `null` uses the current locale. `$extra` is appended as path segments.
 
 ## Helpers
 
-Laravel Localization comes with a few helper methods
+#### `localization(): LocaleManager`
 
-#### `localization()`
+Returns the locale manager.
 
-Returns the `Torann\Localization\LocaleManager` instance.
+#### `localize_url(?string $url = null, ?string $locale = null, array $extra = []): string`
 
-#### `localize_url($url = null, $locale = null, $attributes = []): string`
+Returns the given URL localized with the configured driver.
 
-Returns the given URL adapted to provided locale.
+## Upgrading from version 2
 
-## Determining Locale
+Version 3 applies the locale on the host the visitor opened. It no longer redirects them to a localized domain. A French speaker who opens `example.com` instead of `example.fr` stays on `example.com` and still receives French when the `Accept-Language` header matches a supported locale. Mapping `example.fr` in `hosts` selects French for that domain. Sending the visitor from one domain to the other is left to the application.
 
-### By Subdomain
+Also new in this version:
 
-For this to work the subdomain needs to match an enabled supported locale key.
+- A query parameter (`locale_parameter`, default `lang`) and the session can select the locale.
+- `url_driver` controls `getLocalizedURL()`: `subdomain` (default), `host`, or `query`.
+- A locale listed in `hosts` is used when building that locale's URL. Multi-part domains such as `example.co.uk` are kept, including the port.
+- `setLocale()` sets the Carbon locale. An unsupported value falls back to the header or the application locale, not the first URL segment.
+- An `Accept-Language` value that matches nothing uses the application locale.
 
-### By Host
+### Signature changes
 
-When the given subdomain is determined to not be valid the system can then set the locale depending on the current host. You'll need to set a map of your application's locales to hosts using the **hosts** configuration option.
+Methods now declare parameter and return types. A subclass that overrides one of these must use a compatible signature, or PHP will refuse to load the class.
 
-### License
+## License
 
 Localization is open-sourced software licensed under the BSD 2-Clause License.

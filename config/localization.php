@@ -7,13 +7,42 @@ return [
     | Negotiate from the browser's Accept-Language header.
     |--------------------------------------------------------------------------
     |
-    | Negotiate for the user locale using the Accept-Language header if it's
-    | not defined in the URL. If false, system will take app.php
-    | locale attribute
+    | Negotiate the locale from the Accept-Language header when the request
+    | did not ask for one with the locale query parameter and the session
+    | has no stored choice. When false, or when nothing matches, the
+    | application locale is used.
     |
     */
 
     'use_accept_language_header' => true,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Locale query parameter.
+    |--------------------------------------------------------------------------
+    |
+    | A supported value for this parameter switches the locale, for example
+    | /account?lang=es. An unsupported value is ignored.
+    |
+    */
+
+    'locale_parameter' => 'lang',
+
+    /*
+    |--------------------------------------------------------------------------
+    | How localized URLs are built.
+    |--------------------------------------------------------------------------
+    |
+    | subdomain - switch the leftmost host label (es.example.com)
+    | host      - use the hosts map below; an unmapped locale keeps the host
+    | query     - keep the host and set the locale query parameter
+    |
+    | When a locale is present in the hosts map, subdomain and host URLs use
+    | that configured host.
+    |
+    */
+
+    'url_driver' => 'subdomain',
 
     /*
     |--------------------------------------------------------------------------
@@ -1766,17 +1795,16 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Host/Locale mapping.
+    | Host / locale mapping.
     |--------------------------------------------------------------------------
     |
-    | Define a mapping of your application locales to the different hosts your
-    | application will be served from. If a host doesn't match,
-    | app.fallback_locale will be used. Configures the "host" driver.
+    | Map a full host to a supported locale. Used by the host driver and when
+    | a subdomain URL needs to send a locale to its configured domain.
+    |
+    | 'www.example.es' => 'es',
+    | 'www.example.com' => 'en',
     |
     */
 
-    'hosts' => [
-        //'www.example.co.uk' => 'en',
-        //'www.example.fr' => 'fr'
-    ],
+    'hosts' => [],
 ];
